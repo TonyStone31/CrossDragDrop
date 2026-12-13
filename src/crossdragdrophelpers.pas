@@ -62,6 +62,9 @@ type
     function UsesWindowProc: boolean; virtual;
     // The desktop's own threshold where the toolkit has one.
     function PastThreshold(const From, Current: TPoint): boolean; virtual;
+    // Keep this program's own controls, such as edit boxes that take text
+    // without the LCL, from taking the drag; and let them take drops again.
+    procedure HoldOwnDrops(Hold: boolean); virtual;
   end;
 
   TCrossDragDropNativeTarget = class(TCrossDragDropNative)
@@ -132,6 +135,7 @@ type
   TCrossDragDropSource = class(TCrossDragDropHelper)
   private
     FFade: boolean;
+    FOtherProgramsOnly: boolean;
     FPressed: boolean;
     FDragging: boolean;
     FStart: TPoint;
@@ -145,6 +149,7 @@ type
     FOnDragEnd: TCrossDragDropEndEvent;
     procedure Hooked(var Msg: TLMessage);
     function StartNative: boolean;
+    procedure HoldDrops(Hold: boolean);
   protected
     function MakeNative: TCrossDragDropNative; override;
     // Asks OnGetText and OnGetFiles for the drag's data; False when they
@@ -179,6 +184,10 @@ type
     property Enabled;
     // True fades the control while its drag is in progress.
     property Fade: boolean read FFade write FFade default True;
+    // True keeps this drag from being dropped anywhere in this program, for
+    // data that is only meant for others, such as a password. On GTK, edit
+    // boxes are covered too; elsewhere only TCrossDragDropTarget controls.
+    property OtherProgramsOnly: boolean read FOtherProgramsOnly write FOtherProgramsOnly default False;
     // The text to offer, asked for when a drag starts. Leave AText empty
     // to offer no text, for example when no list item is under the mouse.
     property OnGetText: TCrossDragDropGetTextEvent read FOnGetText write FOnGetText;
@@ -272,6 +281,8 @@ var
   // Every attached helper, so a second one on the same native window is
   // refused instead of silently taking the first one's hooks.
   AttachedHelpers: TFPList;
+  // The running drag that nothing in this program may take.
+  HeldSource: TCrossDragDropSource = nil;
 
   { TCrossDragDropNative }
 
@@ -286,6 +297,10 @@ end;
 function TCrossDragDropNativeSource.PastThreshold(const From, Current: TPoint): boolean;
 begin
   Result := (Abs(Current.X - From.X) >= Mouse.DragThreshold) or (Abs(Current.Y - From.Y) >= Mouse.DragThreshold);
+end;
+
+procedure TCrossDragDropNativeSource.HoldOwnDrops(Hold: boolean);
+begin
 end;
 
 function TCrossDragDropNativeSource.UsesWindowProc: boolean;
@@ -472,6 +487,7 @@ begin
       FHooked.WindowProc := FOldProc;
     FHooked := nil;
   end;
+  HoldDrops(False);
   inherited Detach;
 end;
 
@@ -558,10 +574,20 @@ begin
   if not Result then Fail('The native drag did not start.');
 end;
 
+procedure TCrossDragDropSource.HoldDrops(Hold: boolean);
+begin
+  if Hold = (HeldSource = Self) then Exit;
+  if Hold then HeldSource := Self
+  else
+    HeldSource := nil;
+  if FNative <> nil then TCrossDragDropNativeSource(FNative).HoldOwnDrops(Hold);
+end;
+
 procedure TCrossDragDropSource.NativeBegan;
 begin
   FPressed := False;
   FDragging := True;
+  if FOtherProgramsOnly then HoldDrops(True);
   // The press that became a drag must not also count as a click.
   if FControl <> nil then FControl.ControlState := FControl.ControlState - [csClicked];
   if FFade then SetEffect(True);
@@ -571,6 +597,7 @@ end;
 procedure TCrossDragDropSource.NativeEnded(Outcome: TCrossDragDropOutcome);
 begin
   FDragging := False;
+  HoldDrops(False);
   SetEffect(False);
   FText := '';
   FURIs := '';
@@ -618,7 +645,7 @@ function TCrossDragDropTarget.Accepts(Offered: TCrossDragDropFormats; CopyAllowe
 var
   P: TPoint;
 begin
-  Result := (FNative <> nil) and Local(X, Y, P) and CrossDragDropChooseFormat(Offered, FAcceptedFormats, Handled, CopyAllowed, Chosen);
+  Result := (HeldSource = nil) and (FNative <> nil) and Local(X, Y, P) and CrossDragDropChooseFormat(Offered, FAcceptedFormats, Handled, CopyAllowed, Chosen);
   if Result and Assigned(FOnDragOver) then
     FOnDragOver(Self, Offered * FAcceptedFormats * Handled, P.X, P.Y, Result);
   if FHighlight then SetEffect(Result)

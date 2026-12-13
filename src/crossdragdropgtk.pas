@@ -99,10 +99,18 @@ type
 
   { TGtkSource }
 
+  TGtkHeld = record
+    Widget: PGtkWidget;
+    Targets: PGtkTargetList;
+  end;
+
   TGtkSource = class(TCrossDragDropNativeSource)
   private
     FHook: TGtkHook;
+    // This program's drop destinations, while they may not take the drag.
+    FHeld: array of TGtkHeld;
     FFailed: integer;
+    class procedure HoldWidget(Widget: PGtkWidget; Data: gpointer); cdecl; static;
     function Source: TCrossDragDropSource;
     class procedure DragBegin(Widget: PGtkWidget; Context: PGdkDragContext; Data: gpointer);
       cdecl; static;
@@ -118,6 +126,7 @@ type
     function Start: boolean; override;
     function PastThreshold(const From, Current: TPoint): boolean; override;
     procedure ShowEffect(Visible: boolean); override;
+    procedure HoldOwnDrops(Hold: boolean); override;
   end;
 
   { TGtkTarget }
@@ -426,8 +435,67 @@ end;
 
 destructor TGtkSource.Destroy;
 begin
+  HoldOwnDrops(False);
   FHook.Free;
   inherited Destroy;
+end;
+
+// Empties the list of what the widget and all widgets in it take, so a drag
+// over them finds nothing to drop.
+class procedure TGtkSource.HoldWidget(Widget: PGtkWidget; Data: gpointer); cdecl;
+var
+  Self_: TGtkSource;
+  Targets, None: PGtkTargetList;
+  I: integer;
+begin
+  Self_ := TGtkSource(Data);
+  Targets := gtk_drag_dest_get_target_list(Widget);
+  if Targets <> nil then
+  begin
+    I := Length(Self_.FHeld);
+    SetLength(Self_.FHeld, I + 1);
+    Self_.FHeld[I].Widget := Widget;
+    Self_.FHeld[I].Targets := Targets;
+    g_object_ref(Widget);
+    gtk_target_list_ref(Targets);
+    None := gtk_target_list_new(nil, 0);
+    gtk_drag_dest_set_target_list(Widget, None);
+    gtk_target_list_unref(None);
+  end;
+  {$IFDEF LCLGTK2}
+  if GTK_IS_CONTAINER(Widget) then
+  {$ELSE}
+  if g_type_check_instance_is_a(PGTypeInstance(Widget), gtk_container_get_type) then
+  {$ENDIF}
+    gtk_container_forall(PGtkContainer(Widget), TGtkCallback(@HoldWidget), Data);
+end;
+
+procedure TGtkSource.HoldOwnDrops(Hold: boolean);
+var
+  Windows, Item: PGList;
+  I: integer;
+begin
+  if Hold then
+  begin
+    Windows := gtk_window_list_toplevels;
+    Item := Windows;
+    while Item <> nil do
+    begin
+      HoldWidget(PGtkWidget(Item^.data), Self);
+      Item := Item^.next;
+    end;
+    g_list_free(Windows);
+    Exit;
+  end;
+  for I := 0 to High(FHeld) do
+  begin
+    // a widget destroyed meanwhile is no destination any more
+    if gtk_drag_dest_get_target_list(FHeld[I].Widget) <> nil then
+      gtk_drag_dest_set_target_list(FHeld[I].Widget, FHeld[I].Targets);
+    gtk_target_list_unref(FHeld[I].Targets);
+    g_object_unref(FHeld[I].Widget);
+  end;
+  FHeld := nil;
 end;
 
 function TGtkSource.Source: TCrossDragDropSource;

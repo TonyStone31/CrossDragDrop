@@ -50,6 +50,11 @@ an image, a panel, a list box. A label or an image works through its parent.
 The data is whatever the program hands over; the control itself is not
 transferred. Copy is the only operation.
 
+OtherProgramsOnly keeps a drag out of the program it started in, for data
+like a password that must not land in one of its own edit boxes. On GTK the
+edit boxes and memos are covered; on Qt and Windows only controls with a
+TCrossDragDropTarget are.
+
 While a drag is in progress the source control fades under a dashed
 outline and a snapshot of it travels under the pointer. A target that would
 take the drop gets a frame in the desktop highlight color; a target that
